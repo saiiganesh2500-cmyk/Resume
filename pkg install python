@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Resume Maker</title>
+<style>
+:root{--desk:#e8edf2;--ink:#14202b;--mute:#5b6b7a;--line:#c9d3dc;--brand:#1f4e79;--brand-ink:#fff;--paper:#fff;--err:#b3261e}
+@media (prefers-color-scheme:dark){:root{--desk:#10181f;--ink:#e6edf3;--mute:#93a4b4;--line:#2a3945;--brand:#6aa6dc;--brand-ink:#08121b;--err:#ff8a80}}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--desk);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0)}
+main{max-width:720px;margin:0 auto;padding:16px}
+h1{font-size:1.35rem;margin:8px 0 4px}
+p.sub{margin:0 0 16px;color:var(--mute)}
+label{display:block;font-weight:600;margin:14px 0 6px}
+textarea,input{width:100%;font:inherit;color:var(--ink);background:var(--paper);border:1px solid var(--line);border-radius:8px;padding:10px}
+@media (prefers-color-scheme:dark){textarea,input{background:#16212a}}
+textarea{min-height:150px;resize:vertical}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+button{font:inherit;font-weight:600;border:1px solid var(--brand);background:var(--brand);color:var(--brand-ink);border-radius:8px;padding:10px 16px;cursor:pointer}
+button.alt{background:transparent;color:var(--brand)}
+button:disabled{opacity:.55;cursor:default}
+:focus-visible{outline:3px solid var(--brand);outline-offset:2px}
+details{margin:12px 0;border:1px solid var(--line);border-radius:8px;padding:8px 12px}
+summary{cursor:pointer;font-weight:600}
+#status{min-height:1.4em;margin-top:10px;color:var(--mute)}
+#status.err{color:var(--err)}
+#missing{margin:12px 0;padding:10px 14px;border-left:4px solid var(--brand);background:var(--paper);border-radius:4px;display:none}
+@media (prefers-color-scheme:dark){#missing{background:#16212a}}
+#missing ul{margin:6px 0 0;padding-left:20px}
+#sheetwrap{margin-top:16px;overflow-x:auto;display:none}
+#sheet{background:#fff;color:#111;width:100%;max-width:794px;margin:0 auto;padding:36px 40px;font:14px/1.45 Georgia,"Times New Roman",serif;box-shadow:0 1px 4px rgba(0,0,0,.25)}
+#sheet h2{font-size:26px;margin:0;letter-spacing:.3px}
+#sheet .contact{color:#444;margin:4px 0 0;font-size:13px}
+#sheet h3{font-size:14px;margin:18px 0 6px;padding-bottom:3px;border-bottom:1.5px solid #1f4e79;color:#1f4e79;font-weight:700}
+#sheet .item{margin:0 0 10px}
+#sheet .head{display:flex;justify-content:space-between;gap:12px;font-weight:700}
+#sheet .head span:last-child{font-weight:400;color:#444;white-space:nowrap}
+#sheet .sub2{font-style:italic;color:#333}
+#sheet ul{margin:4px 0 0;padding-left:20px}
+#sheet p{margin:0}
+</style>
+</head>
+<body>
+<main>
+  <h1>Resume Maker</h1>
+  <p class="sub">Write your details in any language. The AI uses only what you give it.</p>
+
+  <details id="settings">
+    <summary>Groq API key</summary>
+    <label for="key">Key (starts with gsk_)</label>
+    <input id="key" type="password" autocomplete="off" placeholder="gsk_...">
+    <div class="row"><button class="alt" id="savekey" type="button">Save key</button></div>
+  </details>
+
+  <label for="info">Your details</label>
+  <textarea id="info" placeholder="Name, phone, email, city, education, work experience, skills, projects. Dates and numbers exactly as they are."></textarea>
+  <div class="row"><button id="gen" type="button">Create resume</button></div>
+
+  <div id="status" role="status" aria-live="polite"></div>
+  <div id="missing"><strong>Add these for a stronger resume:</strong><ul id="mlist"></ul></div>
+
+  <div id="edit" style="display:none">
+    <label for="chg">Change something</label>
+    <input id="chg" placeholder="e.g. Move skills above education">
+    <div class="row">
+      <button id="apply" type="button">Apply change</button>
+      <button class="alt" id="pdf" type="button">Download PDF</button>
+    </div>
+  </div>
+
+  <div id="sheetwrap"><div id="sheet"></div></div>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js"></script>
+<script>
+var MODEL = "openai/gpt-oss-120b";
+var URL_API = "https://api.groq.com/openai/v1/chat/completions";
+var SYSTEM = [
+"You write resumes. Reply with one JSON object only, no other text.",
+"Use ONLY facts the user gave. Never invent employers, dates, degrees, numbers, skills or contact details.",
+"You may reword for a professional tone and start bullets with action verbs, but add no new facts.",
+"Write the resume in English unless the user asks for another language.",
+"If something important is missing, list it in \"missing\" as short plain phrases in the language the user wrote in.",
+"Omit any section that has no data.",
+"Schema: {\"name\":str,\"contact\":[str],\"summary\":str,",
+"\"experience\":[{\"role\":str,\"org\":str,\"dates\":str,\"bullets\":[str]}],",
+"\"education\":[{\"degree\":str,\"school\":str,\"dates\":str,\"note\":str}],",
+"\"projects\":[{\"name\":str,\"bullets\":[str]}],\"skills\":[str],\"extra\":[str],\"missing\":[str]}"
+].join(" ");
+
+var $ = function(id){return document.getElementById(id)};
+var resume = null, source = "";
+
+function store(k, v){try{if(v===undefined) return localStorage.getItem(k); localStorage.setItem(k, v);}catch(e){return null}}
+function status(msg, err){var s=$("status"); s.textContent=msg||""; s.className=err?"err":""}
+
+$("key").value = store("groq_key") || "";
+if(!$("key").value) $("settings").open = true;
+$("savekey").onclick = function(){store("groq_key", $("key").value.trim()); status("Key saved."); $("settings").open=false};
+
+function parseJSON(t){
+  t = (t||"").replace(/```json|```/g,"").trim();
+  var a=t.indexOf("{"), b=t.lastIndexOf("}");
+  return JSON.parse(t.slice(a,b+1));
+}
+
+async function ask(messages){
+  var key = ($("key").value||"").trim();
+  if(!key) throw new Error("Add your Groq API key first.");
+  var r = await fetch(URL_API,{method:"POST",
+    headers:{"Content-Type":"application/json","Authorization":"Bearer "+key},
+    body:JSON.stringify({model:MODEL,temperature:0.2,response_format:{type:"json_object"},messages:messages})});
+  if(!r.ok){
+    var m = r.status===401?"The key was rejected. Check it and save again.":
+            r.status===429?"Rate limit reached. Wait a minute and try again.":"Request failed ("+r.status+").";
+    throw new Error(m);
+  }
+  var d = await r.json();
+  return parseJSON(d.choices[0].message.content);
+}
+
+function el(tag, text, cls){var e=document.createElement(tag); if(text!==undefined) e.textContent=text; if(cls) e.className=cls; return e}
+
+function bullets(list){
+  if(!list||!list.length) return null;
+  var ul=el("ul"); list.forEach(function(b){ul.appendChild(el("li",b))}); return ul;
+}
+function section(root, title, nodes){
+  if(!nodes.length) return;
+  root.appendChild(el("h3", title));
+  nodes.forEach(function(n){root.appendChild(n)});
+}
+function item(head, right, sub, list){
+  var d=el("div",undefined,"item"), h=el("div",undefined,"head");
+  h.appendChild(el("span",head)); h.appendChild(el("span",right||""));
+  d.appendChild(h);
+  if(sub) d.appendChild(el("div",sub,"sub2"));
+  var u=bullets(list); if(u) d.appendChild(u);
+  return d;
+}
+
+function render(r){
+  var s=$("sheet"); s.textContent="";
+  s.appendChild(el("h2", r.name||""));
+  if(r.contact&&r.contact.length) s.appendChild(el("p", r.contact.join("  |  "), "contact"));
+  if(r.summary) section(s,"Summary",[el("p",r.summary)]);
+  section(s,"Experience",(r.experience||[]).map(function(e){return item(e.role||"",e.dates,e.org,e.bullets)}));
+  section(s,"Projects",(r.projects||[]).map(function(p){return item(p.name||"","",null,p.bullets)}));
+  section(s,"Education",(r.education||[]).map(function(e){return item(e.degree||"",e.dates,[e.school,e.note].filter(Boolean).join(" - "),null)}));
+  if(r.skills&&r.skills.length) section(s,"Skills",[el("p",r.skills.join(", "))]);
+  if(r.extra&&r.extra.length) section(s,"Additional",[bullets(r.extra)]);
+
+  var ml=$("mlist"); ml.textContent="";
+  (r.missing||[]).forEach(function(m){ml.appendChild(el("li",m))});
+  $("missing").style.display=(r.missing&&r.missing.length)?"block":"none";
+  $("sheetwrap").style.display="block"; $("edit").style.display="block";
+}
+
+async function run(messages, btn){
+  btn.disabled=true; status("Working...");
+  try{
+    resume = await ask(messages);
+    render(resume); status("Done.");
+    $("sheetwrap").scrollIntoView({behavior:"smooth"});
+  }catch(e){ status(e.message||"Something went wrong.", true) }
+  btn.disabled=false;
+}
+
+$("gen").onclick = function(){
+  source = $("info").value.trim();
+  if(!source){status("Write your details first.", true); return}
+  run([{role:"system",content:SYSTEM},{role:"user",content:source}], $("gen"));
+};
+
+$("apply").onclick = function(){
+  var c=$("chg").value.trim();
+  if(!c||!resume){status("Type the change you want.", true); return}
+  run([{role:"system",content:SYSTEM},
+       {role:"user",content:"Original details:\n"+source},
+       {role:"assistant",content:JSON.stringify(resume)},
+       {role:"user",content:"Change request: "+c+"\nReturn the full updated JSON. Keep all facts unless the change says otherwise."}], $("apply"));
+  $("chg").value="";
+};
+
+$("pdf").onclick = function(){
+  if(!window.html2pdf){status("PDF tool did not load. Check your internet.", true); return}
+  var name=((resume&&resume.name)||"resume").replace(/[^\w]+/g,"_");
+  html2pdf().set({margin:0,filename:name+".pdf",image:{type:"jpeg",quality:.98},
+    html2canvas:{scale:2},jsPDF:{unit:"mm",format:"a4",orientation:"portrait"}}).from($("sheet")).save();
+};
+</script>
+</body>
+</html>
